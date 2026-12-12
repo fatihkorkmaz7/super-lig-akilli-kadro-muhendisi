@@ -327,6 +327,39 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             reply = await agent.ask("En iyi oyuncuları listele", tool_limit=2)
             self.assertIn("Elimdeki verilerle özet", reply)
 
+    async def test_non_default_formation_alternatives_and_agent_context(self):
+        async with connect_mcp(budget=50_000_000, empty=True, formation="5-3-2") as (session, tools):
+            invalid = await call_mcp_tool(session, "find_alternatives", {"slot": "SGK", "limit": 3})
+            self.assertFalse(invalid["başarılı"])
+            self.assertEqual(invalid["hata"]["kod"], "GEÇERSİZ_YUVA")
+            self.assertIn("5-3-2", invalid["hata"]["açıklama"])
+
+            valid_mid = await call_mcp_tool(session, "find_alternatives", {"slot": "8-1", "limit": 3})
+            self.assertTrue(valid_mid["başarılı"])
+            self.assertTrue(valid_mid["adaylar"])
+            self.assertTrue(all(p["mevki"] == "8 numara" for p in valid_mid["adaylar"]))
+
+            valid_fwd = await call_mcp_tool(session, "find_alternatives", {"slot": "SF1", "limit": 3})
+            self.assertTrue(valid_fwd["başarılı"])
+            self.assertTrue(valid_fwd["adaylar"])
+
+            seen_prompts = []
+
+            class InspectModel:
+                async def complete(self, messages, tools, *, required=False):
+                    seen_prompts.append(messages[0]["content"])
+                    return {"role": "assistant", "content": "5-3-2 dizilişinde sağ kanat yuvası yok."}
+
+            state = (await call_mcp_tool(session, "evaluate_squad_challenge", {}))["kadro"]
+            agent = Agent(session, InspectModel(), tools, trace=False)
+            agent.state = {key: value for key, value in state.items() if key != "yuvalar"}
+            await agent.ask("Daha ucuz sağ kanat var mı?", selected_slot="8-1")
+            self.assertTrue(seen_prompts)
+            self.assertIn("Aktif diziliş: 5-3-2", seen_prompts[0])
+            self.assertIn("Kullanıcının sahada seçtiği yuva: 8-1 (8 numara)", seen_prompts[0])
+            self.assertIn("aktif 5-3-2 dizilişinde yok", seen_prompts[0])
+            self.assertNotIn("geçerli yuva kodları: SGK", seen_prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

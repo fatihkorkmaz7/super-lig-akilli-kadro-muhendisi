@@ -26,7 +26,7 @@ from game import FORMATION, FORMATIONS, normalize
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 START_BUDGET = 15_000_000
-POSITIONS = tuple(dict.fromkeys(FORMATION.values()))
+POSITIONS = tuple(dict.fromkeys(role for formation in FORMATIONS.values() for role in formation.values()))
 TOOL_LABELS = {
     "search_players": "Oyuncu araması",
     "get_player_details": "Oyuncu bilgileri",
@@ -70,10 +70,10 @@ class Workspace:
         self.turn_started_at = 0.0
         self.model_step = 0
         self.state: dict = {}
+        self.latest_candidates: tuple[dict, list[dict]] | None = None
 
     def formation(self) -> dict[str, str]:
         return FORMATIONS.get((self.state or {}).get("diziliş", "4-2-3-1"), FORMATION)
-        self.latest_candidates: tuple[dict, list[dict]] | None = None
 
     async def send(self, event: str, **data):
         await self.socket.send_json({"event": event, "turn_id": self.turn_id, **data})

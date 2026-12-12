@@ -182,7 +182,7 @@ def load_players(path: Path = DATA_FILE) -> dict[str, Player]:
 class Change(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slot: str | None = Field(None, description="4-2-3-1 kadro yuvası kodu.")
+    slot: str | None = Field(None, description="Aktif dizilişteki kadro yuvası kodu.")
     player_id: str | None = Field(None, description="Yeni oyuncunun kimliği. Slot verilip bu alan boş bırakılırsa oyuncu çıkartılır.")
     min_candidate_rating: int = Field(0, ge=0, le=99, description="Bu hamlede gelen oyuncu için kesin alt sınır.")
     max_candidate_price_eur: int | None = Field(None, ge=0, description="Gelen oyuncuya ödenebilecek azami bedel.")
@@ -308,7 +308,7 @@ class Game:
             slot = change.slot
             candidate = self.players.get(change.player_id)
             if slot not in self.formation:
-                hard.append(issue("GEÇERSİZ_YUVA", "Bu yuva 4-2-3-1 dizilişinde yok."))
+                hard.append(issue("GEÇERSİZ_YUVA", f"Bu yuva {self.formation_name} dizilişinde yok."))
             elif change.player_id is None:
                 squad.pop(slot, None)
             elif candidate is None:
@@ -394,8 +394,8 @@ class Game:
 
     def alternatives(self, slot: str, min_rating: int, max_price_eur: int | None, limit: int,
                      order: str = "reyting") -> dict:
-        if slot not in FORMATION:
-            return {"başarılı": False, "hata": issue("GEÇERSİZ_YUVA", "Bu yuva 4-2-3-1 dizilişinde yok.")}
+        if slot not in self.formation:
+            return {"başarılı": False, "hata": issue("GEÇERSİZ_YUVA", f"Bu yuva {self.formation_name} dizilişinde yok.")}
         budget = self.budget - self._cost(self.squad)
         outgoing = self.players.get(self.squad.get(slot))
         if outgoing:

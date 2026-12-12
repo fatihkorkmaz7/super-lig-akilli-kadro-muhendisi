@@ -19,12 +19,12 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import McpError
 
-from game import FORMATION, normalize
+from game import FORMATION, FORMATIONS, normalize
 from evren import EvrenSettings
 
 
 RULES = (
-    "4-2-3-1 dizilişinde 11 yuva var. Oyuncu doğru mevkide ve challenge havuzunda olmalı. "
+    "Seçilen dizilişte 11 yuva var. Oyuncu doğru mevkide ve challenge havuzunda olmalı. "
     "Toplam bütçe, mevki ve çift oyuncu kuralları hamleyi engeller. "
     "Kadro eksikse veya challenge reyting hedefi sağlanmamışsa kadro taslak kalır. "
     "Piyasa değeri avro, reyting FC 27 genel puanıdır. Sakatlık bildiriminin olmaması oyuncunun hazır olduğunu garanti etmez."
@@ -32,7 +32,6 @@ RULES = (
 SYSTEM = f"""Süper Lig Fantezi Challenge ajanısın. Türkçe, kısa ve somut cevap ver. Sohbet ekranda düz metin gösterilir.
 Markdown, tablo ve emoji kullanma. İstenmedikçe sonucu en fazla dört satırda, oyuncu adı ve gerekli sayılarla açıkla.
 Kurallar: {RULES}
-Yuva kodları: {json.dumps(FORMATION, ensure_ascii=False)}
 KRİTİK VERİ KURALI: Kendi hafızandaki Süper Lig futbolcu verileri (takım, reyting, piyasa değeri, sakatlık) ESKİ ve GEÇERSİZDİR.
 Bu oturumda 2026-12-12 tarihli özel yerel oyuncu veri seti kullanılır ve bu verilere yalnızca MCP araçlarıyla erişilebilir.
 Oyuncu adı, mevki, reyting, fiyat, bütçe, transfer veya kadro durumu içeren HİÇBİR soruyu MCP aracı çağırmadan cevaplama.
@@ -72,7 +71,8 @@ PLAYER_DATA_QUESTION = re.compile(
     r"|(?:reytingi|puani|fiyati|piyasa degeri|yasi) (?:ne|kac)(?:dir|tir)?"
     r"|hangi takimda|sakat mi)\b"
 )
-POSITION_PATTERN = "|".join(re.escape(normalize(role)) for role in dict.fromkeys(FORMATION.values()))
+ALL_POSITIONS = tuple(dict.fromkeys(role for formation in FORMATIONS.values() for role in formation.values()))
+POSITION_PATTERN = "|".join(re.escape(normalize(role)) for role in ALL_POSITIONS)
 CANDIDATE_QUESTION = re.compile(
     r"\b(?:kimler|kim|km|hangisi|hangileri|oner\w*|listele\w*|aday\w*|alternatif\w*|ara|bul|getir|goster"
     r"|en (?:iyi|yuksek|ucuz|pahali|genc|yasli))\b"
@@ -275,11 +275,13 @@ class Agent:
         user_message = {"role": "user", "content": request}
         previous_request = self.previous_request
         self.previous_request = request
-        context = SYSTEM
+        formation_name = (self.state or {}).get("diziliş") or "4-2-3-1"
+        active_formation = FORMATIONS.get(formation_name, FORMATION)
+        context = SYSTEM + f"\nAktif diziliş: {formation_name}. Yuva kodları: {json.dumps(active_formation, ensure_ascii=False)}"
         if self.state:
             context += "\nSon doğrulanmış kadro özeti: " + json.dumps(self.state, ensure_ascii=False)
-        if selected_slot in FORMATION:
-            context += f"\nKullanıcının sahada seçtiği yuva: {selected_slot} ({FORMATION[selected_slot]})."
+        if selected_slot in active_formation:
+            context += f"\nKullanıcının sahada seçtiği yuva: {selected_slot} ({active_formation[selected_slot]})."
         if previous_request:
             references = {"istek": previous_request, "oyuncu_referansları": self.player_references}
             context += "\nÖnceki turdan gönderme bağlamı: " + json.dumps(references, ensure_ascii=False)
@@ -287,8 +289,15 @@ class Agent:
         evidence = evidence_tools(normalized, has_context=bool(previous_request))
         positions = requested_positions(normalized)
         if len(positions) == 1:
-            slots = [slot for slot, position in FORMATION.items() if normalize(position) in positions]
-            context += "\nBu istekte geçen mevkinin geçerli yuva kodları: " + ", ".join(slots) + "."
+            slots = [slot for slot, position in active_formation.items() if normalize(position) in positions]
+            if slots:
+                context += "\nBu istekte geçen mevkinin geçerli yuva kodları: " + ", ".join(slots) + "."
+            else:
+                context += (
+                    f"\nDikkat: Bu istekte geçen mevki aktif {formation_name} dizilişinde yok. "
+                    "Bu mevki için find_alternatives çağırma; kullanıcıya bu dizilişte o yuvanın olmadığını belirt "
+                    "ve gerekirse genel oyuncu listesi için search_players kullan."
+                )
         if evidence:
             context += "\nBu turda yeni MCP sonucu gereken araçlar: " + " veya ".join(evidence) + "."
         messages = [{"role": "system", "content": context}, user_message]
