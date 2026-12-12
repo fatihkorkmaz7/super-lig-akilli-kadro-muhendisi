@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Süper Lig Akıllı Kadro Mühendisi</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><i></i></span>
+      <div><div class="brand-league">Süper Lig</div><div class="brand-name">Akıllı Kadro Mühendisi</div></div>
+    </div>
+    <div class="top-actions">
+      <span class="status" id="connection" role="status"><i></i><span>Bağlanıyor</span></span>
+      <button class="button top-button" id="open-trace" type="button" aria-haspopup="dialog">
+        <span class="trace-icon" aria-hidden="true">≡</span> İşlem izi <span id="trace-count" class="trace-count">0</span>
+      </button>
+      <button class="button top-button settings-button" id="settings" type="button" aria-haspopup="dialog" aria-label="Challenge ayarları"><span class="settings-long">Challenge ayarları</span><span class="settings-short" aria-hidden="true">Ayarlar</span></button>
+      <button class="button top-button reset-button" id="reset" type="button">Yeni kadro</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel chat-panel" aria-labelledby="chat-title">
+      <div class="panel-head chat-head">
+        <div><h1 id="chat-title">Kadro sohbeti</h1><p>Kadronu kur, adayları karşılaştır, hamleni yap.</p></div>
+        <span class="session-label" id="session-provider">Oturum bekliyor</span>
+      </div>
+      <div class="messages" id="messages" role="log" aria-label="Kadro sohbeti" aria-live="polite"></div>
+      <div class="chat-footer">
+        <div class="shortcuts" aria-label="Hızlı istekler">
+          <button type="button" class="shortcut primary" data-prompt="Kadroyu tamamla" data-action="build"><span aria-hidden="true">+</span> Kadroyu tamamla</button>
+          <button type="button" class="shortcut" data-prompt="En az 70 reytingli sağ bek öner">Sağ bek öner</button>
+          <button type="button" class="shortcut" data-prompt="Oyunun kuralları neler?">Oyun kuralları</button>
+        </div>
+        <form id="composer" class="composer">
+          <label class="sr-only" for="request">Kadro isteğin</label>
+          <textarea id="request" name="request" rows="1" maxlength="800" placeholder="Kadronla ilgili bir istekte bulun…" required></textarea>
+          <button type="submit" id="send" class="send-button" aria-label="Gönder" title="Gönder">↑</button>
+        </form>
+        <div class="composer-meta"><span id="slot-hint">Enter ile gönder</span><span id="activity" role="status"></span></div>
+      </div>
+    </section>
+
+    <section class="panel tactics-panel" aria-labelledby="tactics-title">
+      <div class="panel-head tactics-head">
+        <div><h2 id="tactics-title">Saha dizilişi</h2><p id="squad-note">Oyuncu ekledikçe saha güncellenir.</p></div>
+        <div class="tactics-actions">
+          <button type="button" class="button" id="download-squad" disabled>Görsel indir</button>
+          <button type="button" class="button" id="share-squad" disabled>Paylaş</button>
+          <span class="formation" id="formation-badge" aria-label="Diziliş 4-2-3-1">4-2-3-1</span>
+        </div>
+      </div>
+      <div class="metrics" aria-label="Kadro özeti">
+        <div class="metric"><span>İlk 11</span><strong id="squad-size">0<span> / 11</span></strong></div>
+        <div class="metric"><span>Kalan bütçe</span><strong id="budget">—</strong></div>
+        <div class="metric"><span>Ort. reyting</span><strong id="average">—</strong></div>
+      </div>
+      <div class="challenge-summary" aria-label="Geçerli challenge kuralları">
+        <span>Toplam <strong id="budget-limit">—</strong></span>
+        <span>Asgari reyting <strong id="rating-floor">—</strong></span>
+        <span>Ort. hedefi <strong id="rating-target">—</strong></span>
+      </div>
+      <div class="pitch-wrap">
+        <div class="pitch" aria-label="4-2-3-1 oyuncu yerleşimi">
+          <div class="pitch-lines" aria-hidden="true">
+            <i class="halfway"></i><i class="center-circle"></i><i class="center-spot"></i>
+            <i class="box penalty top"></i><i class="box penalty bottom"></i>
+            <i class="box six-yard top"></i><i class="box six-yard bottom"></i>
+            <i class="box goal top"></i><i class="box goal bottom"></i>
+            <i class="penalty-spot top"></i><i class="penalty-spot bottom"></i>
+            <i class="arc top"></i><i class="arc bottom"></i>
+          </div>
+          <div id="slots"></div>
+        </div>
+      </div>
+      <div class="pitch-footer"><span><i class="legend-dot assigned"></i> Kayıtlı</span><span><i class="legend-dot"></i> Boş yuva</span><span id="formation-progress" aria-live="polite">0/11</span></div>
+    </section>
+  </main>
+
+  <dialog id="trace-dialog" class="trace-dialog" aria-labelledby="trace-title">
+    <div class="trace-head">
+      <div><h2 id="trace-title">İşlem izi</h2><p id="tool-discovery">MCP araçları keşfediliyor.</p><p>Evren model çağrıları ve yerel MCP işlemleri kaydedilir. Web araması aracı yok.</p></div>
+      <div class="trace-controls"><button type="button" class="button" id="export-trace" disabled>İzi indir</button><button type="button" class="close-trace" id="close-trace" aria-label="İşlem izini kapat">×</button></div>
+    </div>
+    <div class="trace-list" id="trace-list" role="log" aria-live="polite"></div>
+  </dialog>
+
+  <dialog id="challenge-dialog" class="challenge-dialog" aria-labelledby="challenge-title">
+    <div class="challenge-head">
+      <div class="challenge-kicker" id="challenge-kicker">4-2-3-1 · 11 oyuncu</div>
+      <h2 id="challenge-title">Challenge ayarları</h2>
+      <p id="challenge-description">Bütçeni ve taktik dizilişini seç; belirlediğin bütçe içinde Süper Lig oyuncularından 11 kişilik kadronu kur.</p>
+    </div>
+    <form id="challenge-form">
+      <div class="challenge-fields">
+        <label class="challenge-field budget-field" for="challenge-budget">
+          <span>Toplam bütçe</span>
+          <span class="budget-input"><input id="challenge-budget" name="budget_eur" type="text" inputmode="numeric" autocomplete="off" required autofocus><span aria-hidden="true">€</span></span>
+          <small id="budget-preview"></small>
+        </label>
+        <label class="challenge-field formation-field" for="challenge-formation">
+          <span>Kadro dizilişi</span>
+          <select id="challenge-formation" name="formation">
+            <option value="4-2-3-1">4-2-3-1 (Dengeli)</option>
+            <option value="4-3-3">4-3-3 (Hücum)</option>
+            <option value="4-4-2">4-4-2 (Klasik Çift Forvet)</option>
+            <option value="4-1-4-1">4-1-4-1 (Tek Ön Libero)</option>
+            <option value="4-2-2-2">4-2-2-2 (Dar Elmas)</option>
+            <option value="4-3-1-2">4-3-1-2 (10 Numaralı Çift Forvet)</option>
+            <option value="4-3-2-1">4-3-2-1 (Çam Ağacı)</option>
+            <option value="4-4-1-1">4-4-1-1 (Gizli Forvet)</option>
+            <option value="3-5-2">3-5-2 (Üçlü Savunma)</option>
+            <option value="3-4-3">3-4-3 (Kanat Hücum)</option>
+            <option value="3-4-2-1">3-4-2-1 (Çift 10 Numara)</option>
+            <option value="3-4-1-2">3-4-1-2 (Üçlü + 10 Numara)</option>
+            <option value="5-3-2">5-3-2 (Beşli Savunma)</option>
+            <option value="5-4-1">5-4-1 (Kontra Savunma)</option>
+            <option value="4-5-1">4-5-1 (Kalabalık Orta Saha)</option>
+          </select>
+          <small id="formation-preview"></small>
+        </label>
+      </div>
+      <p id="challenge-error" class="challenge-error" role="alert" hidden></p>
+      <div class="challenge-actions">
+        <button class="button" id="challenge-cancel" type="button">Vazgeç</button>
+        <button class="button primary" id="challenge-confirm" type="submit">Sahaya geç</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
