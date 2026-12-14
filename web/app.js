@@ -131,7 +131,7 @@ let failed = false;
 let selected = null;
 let currentState = null;
 let settingsMode = "start";
-let lastSettings = { budget_eur: 15000000, min_rating: 0, target_average: 0, formation: "4-2-3-1" };
+let lastSettings = { budget_eur: 5000000, min_rating: 0, target_average: 0, formation: "4-2-3-1" };
 
 function el(tag, className, text) {
   const item = document.createElement(tag);

@@ -25,7 +25,7 @@ from game import FORMATION, FORMATIONS, normalize
 
 
 WEB = Path(__file__).resolve().parent.parent / "web"
-START_BUDGET = 15_000_000
+START_BUDGET = 5_000_000
 POSITIONS = tuple(dict.fromkeys(role for formation in FORMATIONS.values() for role in formation.values()))
 TOOL_LABELS = {
     "search_players": "Oyuncu araması",
