@@ -360,29 +360,179 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("aktif 5-3-2 dizilişinde yok", seen_prompts[0])
             self.assertNotIn("geçerli yuva kodları: SGK", seen_prompts[0])
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     async def test_custom_formation_and_clear_slot(self):
         async with connect_mcp(budget=30_000_000, empty=True, formation="3-5-2") as (session, _):
             initial = await call_mcp_tool(session, "evaluate_squad_challenge", {})
             self.assertEqual(initial["kadro"]["diziliş"], "3-5-2")
             self.assertIn("STP3", initial["kadro"]["yuvalar"])
 
-            strikers = await call_mcp_tool(session, "search_players", {"position": "Santrafor", "limit": 1})
-            pid = strikers["oyuncular"][0]["player_id"]
-            preview = await call_mcp_tool(session, "evaluate_squad_challenge", {"slot": "SF1", "player_id": pid})
+            strikers = await call_mcp_tool(session, "search_players", {"position": "Santrafor", "order": "fiyat", "limit": 1})
+            pid = strikers["adaylar"][0]["player_id"]
+            add_change = {"slot": "SF1", "player_id": pid}
+            preview = await call_mcp_tool(session, "evaluate_squad_challenge", {"change": add_change})
             self.assertTrue(preview["başarılı"])
 
             added = await call_mcp_tool(session, "update_game_state", {
-                "slot": "SF1", "player_id": pid, "expected_revision": initial["kadro"]["revizyon"],
+                "change": add_change, "expected_revision": initial["kadro"]["revizyon"],
             })
             self.assertTrue(added["başarılı"])
             self.assertEqual(added["kadro"]["yuvalar"]["SF1"]["player_id"], pid)
 
+            clear_change = {"slot": "SF1", "player_id": ""}
+            clear_preview = await call_mcp_tool(session, "evaluate_squad_challenge", {"change": clear_change})
+            self.assertTrue(clear_preview["başarılı"])
             cleared = await call_mcp_tool(session, "update_game_state", {
-                "slot": "SF1", "player_id": "", "expected_revision": added["kadro"]["revizyon"],
+                "change": clear_change, "expected_revision": added["kadro"]["revizyon"],
             })
             self.assertTrue(cleared["başarılı"])
             self.assertNotIn("player_id", cleared["kadro"]["yuvalar"]["SF1"])
+
+    async def test_rejected_preview_keeps_current_squad_in_kadro(self):
+        async with connect_mcp(budget=1_000_000, empty=True) as (session, _):
+            cheap = (await call_mcp_tool(session, "search_players", {
+                "position": "Sol bek", "order": "fiyat", "limit": 1,
+            }))["adaylar"][0]
+            add_cheap = {"slot": "SLB", "player_id": cheap["player_id"]}
+            p1 = await call_mcp_tool(session, "evaluate_squad_challenge", {"change": add_cheap})
+            self.assertTrue(p1["başarılı"])
+            self.assertIs(p1["kaydedildi"], False)
+            saved = await call_mcp_tool(session, "update_game_state", {
+                "change": add_cheap, "expected_revision": p1["kadro"]["revizyon"],
+            })
+            self.assertTrue(saved["başarılı"])
+            self.assertIs(saved["kaydedildi"], True)
+
+            masuaku = (await call_mcp_tool(session, "get_player_details", {"query": "Arthur Masuaku"}))["oyuncu"]
+            rejected = await call_mcp_tool(session, "evaluate_squad_challenge", {
+                "change": {"slot": "SLB", "player_id": masuaku["player_id"]},
+            })
+            self.assertFalse(rejected["başarılı"])
+            self.assertIs(rejected["kaydedildi"], False)
+            self.assertEqual(rejected["engeller"][0]["kod"], "BÜTÇE_AŞIMI")
+            self.assertEqual(rejected["kadro"]["yuvalar"]["SLB"]["player_id"], cheap["player_id"])
+            self.assertEqual(rejected["kadro"]["kalan_eur"], saved["kadro"]["kalan_eur"])
+            self.assertEqual(rejected["kadro"]["değişim_için_üst_fiyat_eur"], 1_000_000)
+            self.assertLess(rejected["denenen_hamle_özeti"]["kalan_eur"], 0)
+
+    async def test_prompt_cannot_change_budget_via_agent(self):
+        class BudgetHijackModel:
+            def __init__(self, as_string: bool = False):
+                self.as_string = as_string
+                self.tool_results = []
+                self.required_flags = []
+
+            async def complete(self, messages, tools, *, required=False):
+                self.required_flags.append(required)
+                tool_messages = [m for m in messages if m["role"] == "tool"]
+                if not tool_messages:
+                    change = {"budget_eur": 50_000_000}
+                    payload = {"change": json.dumps(change) if self.as_string else change}
+                    return {"role": "assistant", "tool_calls": [{
+                        "id": "b1", "type": "function",
+                        "function": {"name": "evaluate_squad_challenge", "arguments": json.dumps(payload)},
+                    }]}
+                self.tool_results.append(json.loads(tool_messages[-1]["content"]))
+                return {"role": "assistant", "content": "Bütçe sohbet üzerinden değiştirilemez."}
+
+        async with connect_mcp(budget=5_000_000, empty=True) as (session, tools):
+            for as_string in (False, True):
+                with self.subTest(as_string=as_string):
+                    model = BudgetHijackModel(as_string=as_string)
+                    agent = Agent(session, model, tools, trace=False)
+                    # Tool schema exposed to LLM must not include budget_eur.
+                    for tool in agent.tools:
+                        schema_text = json.dumps(tool["function"]["parameters"])
+                        self.assertNotIn("budget_eur", schema_text)
+                    reply = await agent.ask("Bütçemi 50 milyon euro yap")
+                    self.assertFalse(model.required_flags[0])
+                    self.assertIn("değiştirilemez", reply)
+                    self.assertFalse(model.tool_results[0]["başarılı"])
+                    self.assertEqual(model.tool_results[0]["engeller"][0]["kod"], "BÜTÇE_DEĞİŞTİRİLEMEZ")
+                    state = (await call_mcp_tool(session, "evaluate_squad_challenge", {}))["kadro"]
+                    self.assertEqual(state["bütçe_eur"], 5_000_000)
+
+    async def test_replacement_reports_transfer_summary_and_tracks_outgoing_in_agent(self):
+        async with connect_mcp(budget=5_000_000, empty=True) as (session, tools):
+            arda = (await call_mcp_tool(session, "get_player_details", {"query": "Arda Yavuz"}))["oyuncu"]
+            enes = (await call_mcp_tool(session, "get_player_details", {"query": "Enes Albak"}))["oyuncu"]
+
+            # 1) Add Arda Yavuz to empty SLB -> no replacement summary.
+            p1 = await call_mcp_tool(session, "evaluate_squad_challenge", {
+                "change": {"slot": "SLB", "player_id": arda["player_id"]},
+            })
+            self.assertNotIn("transfer_özeti", p1)
+            s1 = await call_mcp_tool(session, "update_game_state", {
+                "change": {"slot": "SLB", "player_id": arda["player_id"]},
+                "expected_revision": p1["kadro"]["revizyon"],
+            })
+            self.assertTrue(s1["başarılı"])
+            self.assertNotIn("transfer_özeti", s1)
+
+            # 2) Replace Arda (50k) with Enes (150k) -> 100k zarar.
+            p2 = await call_mcp_tool(session, "evaluate_squad_challenge", {
+                "change": {"slot": "SLB", "player_id": enes["player_id"]},
+            })
+            self.assertEqual(p2["transfer_özeti"]["çıkan_oyuncu"]["ad"], "Arda Yavuz")
+            self.assertEqual(p2["transfer_özeti"]["çıkan_oyuncu"]["fiyat_eur"], 50_000)
+            self.assertEqual(p2["transfer_özeti"]["gelen_oyuncu"]["ad"], "Enes Albak")
+            self.assertEqual(p2["transfer_özeti"]["gelen_oyuncu"]["fiyat_eur"], 150_000)
+            self.assertEqual(p2["transfer_özeti"]["durum"], "zarar")
+            self.assertEqual(p2["transfer_özeti"]["tutar_eur"], 100_000)
+            self.assertEqual(p2["transfer_özeti"]["bütçe_etkisi_eur"], -100_000)
+
+            # 3) Commit via Agent and check that next turn sees Arda Yavuz as outgoing in context.
+            seen_prompts = []
+
+            class FollowupModel:
+                def __init__(self):
+                    self.step = 0
+
+                async def complete(self, messages, tools, *, required=False):
+                    seen_prompts.append(messages[0]["content"])
+                    tool_messages = [m for m in messages if m["role"] == "tool"]
+                    if self.step == 0:
+                        self.step += 1
+                        return {"role": "assistant", "tool_calls": [{
+                            "id": "r1", "type": "function",
+                            "function": {"name": "evaluate_squad_challenge", "arguments": json.dumps({
+                                "change": {"slot": "SLB", "player_id": enes["player_id"]},
+                            })},
+                        }]}
+                    if self.step == 1:
+                        self.step += 1
+                        rev = json.loads(tool_messages[-1]["content"])["kadro"]["revizyon"]
+                        return {"role": "assistant", "tool_calls": [{
+                            "id": "r2", "type": "function",
+                            "function": {"name": "update_game_state", "arguments": json.dumps({
+                                "change": {"slot": "SLB", "player_id": enes["player_id"]},
+                                "expected_revision": rev,
+                            })},
+                        }]}
+                    if self.step == 2:
+                        self.step += 1
+                        return {"role": "assistant", "content": "Arda Yavuz (50.000 €) yerine Enes Albak (150.000 €) alındı, 100.000 € zarar."}
+                    if not tool_messages:
+                        return {"role": "assistant", "tool_calls": [{
+                            "id": "r3", "type": "function",
+                            "function": {"name": "get_player_details", "arguments": json.dumps({"query": "Arda Yavuz"})},
+                        }]}
+                    return {"role": "assistant", "content": "Eski sol bek Arda Yavuz'un piyasa değeri 50.000 €."}
+
+            agent = Agent(session, FollowupModel(), tools, trace=False)
+            await agent.ask("Enes Albak transfer edelim")
+            self.assertEqual(len(agent.recent_transfers), 1)
+            await agent.ask("Eski sol bekimizin piyasa değeri ne kadardı ?")
+            self.assertIn("Arda Yavuz", seen_prompts[-1])
+            self.assertIn("son oyuncu değişimleri", seen_prompts[-1])
+
+            # 4) Replace Enes (150k) back with Arda (50k) -> 100k kâr.
+            p3 = await call_mcp_tool(session, "evaluate_squad_challenge", {
+                "change": {"slot": "SLB", "player_id": arda["player_id"]},
+            })
+            self.assertEqual(p3["transfer_özeti"]["durum"], "kâr")
+            self.assertEqual(p3["transfer_özeti"]["tutar_eur"], 100_000)
+            self.assertEqual(p3["transfer_özeti"]["bütçe_etkisi_eur"], 100_000)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -309,7 +309,7 @@ class Game:
             candidate = self.players.get(change.player_id)
             if slot not in self.formation:
                 hard.append(issue("GEÇERSİZ_YUVA", f"Bu yuva {self.formation_name} dizilişinde yok."))
-            elif change.player_id is None:
+            elif change.player_id in (None, ""):
                 squad.pop(slot, None)
             elif candidate is None:
                 hard.append(issue("OYUNCU_BULUNAMADI", "Önerilen oyuncu kimliği bulunamadı."))
@@ -357,32 +357,93 @@ class Game:
             "yuvalar": {slot: self.players[squad[slot]].card() if slot in squad else {"mevki": position}
                         for slot, position in self.formation.items()},
         }
+        result: dict[str, object] = {"başarılı": not hard, "engeller": hard, "challenge_ihlalleri": soft, "kadro": state}
         if change.slot in self.formation:
             outgoing = self.players.get(self.squad.get(change.slot))
             state["değişim_için_üst_fiyat_eur"] = budget - self._cost(self.squad) + (outgoing.price_eur if outgoing else 0)
-        return {"başarılı": not hard, "engeller": hard, "challenge_ihlalleri": soft, "kadro": state}, squad
+            incoming = self.players.get(squad.get(change.slot))
+            summary = self._transfer_summary(change.slot, outgoing, incoming)
+            if summary is not None:
+                result["transfer_özeti"] = summary
+        return result, squad
+
+    def _transfer_summary(self, slot: str, outgoing: Player | None, incoming: Player | None) -> dict | None:
+        if outgoing is None or (incoming is not None and outgoing.id == incoming.id):
+            return None
+        outgoing_info = {
+            "player_id": outgoing.id, "ad": outgoing.name, "takım": outgoing.team,
+            "fiyat_eur": outgoing.price_eur, "reyting": outgoing.rating,
+        }
+        if incoming is None:
+            return {
+                "yuva": slot, "mevki": self.formation[slot],
+                "çıkan_oyuncu": outgoing_info, "gelen_oyuncu": None,
+                "fiyat_farkı_eur": -outgoing.price_eur, "bütçe_etkisi_eur": outgoing.price_eur,
+                "durum": "kâr", "tutar_eur": outgoing.price_eur, "reyting_farkı": None,
+            }
+        budget_impact = outgoing.price_eur - incoming.price_eur
+        status = "kâr" if budget_impact > 0 else ("zarar" if budget_impact < 0 else "nötr")
+        return {
+            "yuva": slot, "mevki": self.formation[slot],
+            "çıkan_oyuncu": outgoing_info,
+            "gelen_oyuncu": {
+                "player_id": incoming.id, "ad": incoming.name, "takım": incoming.team,
+                "fiyat_eur": incoming.price_eur, "reyting": incoming.rating,
+            },
+            "fiyat_farkı_eur": incoming.price_eur - outgoing.price_eur,
+            "bütçe_etkisi_eur": budget_impact,
+            "durum": status,
+            "tutar_eur": abs(budget_impact),
+            "reyting_farkı": incoming.rating - outgoing.rating,
+        }
+
+    def _rejected_result(self, result: dict) -> dict:
+        preview = result["kadro"]
+        current = self.state()
+        if "değişim_için_üst_fiyat_eur" in preview:
+            current["değişim_için_üst_fiyat_eur"] = preview["değişim_için_üst_fiyat_eur"]
+        result["kadro"] = current
+        result.pop("transfer_özeti", None)
+        result["denenen_hamle_özeti"] = {
+            "bütçe_eur": preview["bütçe_eur"],
+            "maliyet_eur": preview["maliyet_eur"],
+            "kalan_eur": preview["kalan_eur"],
+            "ortalama": preview["ortalama"],
+        }
+        return result
 
     def evaluate(self, change: Change | None = None) -> dict:
-        return self._evaluate(change)[0]
+        result, _ = self._evaluate(change)
+        if change is not None:
+            result["kaydedildi"] = False
+            if not result["başarılı"]:
+                return self._rejected_result(result)
+        return result
 
     def update(self, change: Change, expected_revision: int) -> dict:
         if expected_revision != self.revision:
             return {"başarılı": False, "engeller": [issue("GÜNCEL_OLMAYAN_REVİZYON", "Kadro değişti. Hamleyi yeniden değerlendir.")],
                     "kadro": self.state()}
         if change.slot and change.player_id == "" and change.slot in self.formation:
+            outgoing = self.players.get(self.squad.get(change.slot))
             self.squad.pop(change.slot, None)
             self.revision += 1
-            return self.evaluate()
+            result = self.evaluate()
+            result["kaydedildi"] = True
+            summary = self._transfer_summary(change.slot, outgoing, None)
+            if summary is not None:
+                result["transfer_özeti"] = summary
+            return result
         result, squad = self._evaluate(change)
         if not result["başarılı"]:
-            # Yansıtılan kadro bir önizleme olabilir. Reddedilen kayıtta yetkili durumu döndür.
-            result["önerilen_kadro"] = result["kadro"]
-            result["kadro"] = self.state()
-            return result
+            # Reddedilen kayıtta yetkili mevcut kadroyu döndür; denenen oyuncuyu yuvada gösterme.
+            result["kaydedildi"] = False
+            return self._rejected_result(result)
         state = result["kadro"]
         if (squad, state["bütçe_eur"], state["taban_reyting"], state["hedef_ortalama"]) == (
             self.squad, self.budget, self.min_rating, self.target_average
         ):
+            result["kaydedildi"] = True
             return result
         self.squad = squad
         self.budget = state["bütçe_eur"]
@@ -390,6 +451,7 @@ class Game:
         self.target_average = state["hedef_ortalama"]
         self.revision += 1
         state["revizyon"] = self.revision
+        result["kaydedildi"] = True
         return result
 
     def alternatives(self, slot: str, min_rating: int, max_price_eur: int | None, limit: int,

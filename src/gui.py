@@ -221,7 +221,28 @@ class Workspace:
             return f"{player['mevki']} için boş yuva yok. Sohbette hangi mevkiyi değiştirmek istediğini yazabilirsin."
         saved = await self.apply({"slot": target, "player_id": player["player_id"],
                                   "min_candidate_rating": self.state["taban_reyting"]}, player["ad"])
-        return f"{player['ad']} kadroya eklendi." if saved["başarılı"] else explanation(saved)
+        if not saved["başarılı"]:
+            return explanation(saved)
+        return self._format_transfer_reply(saved, player)
+
+    def _format_transfer_reply(self, saved: dict, incoming: dict) -> str:
+        summary = saved.get("transfer_özeti")
+        if summary and summary.get("çıkan_oyuncu") and summary.get("gelen_oyuncu"):
+            old = summary["çıkan_oyuncu"]
+            new = summary["gelen_oyuncu"]
+            status = summary["durum"]
+            amount = summary["tutar_eur"]
+            if status == "kâr":
+                impact = f"{euros(amount)} kâr ettin."
+            elif status == "zarar":
+                impact = f"{euros(amount)} zarar ettin."
+            else:
+                impact = "Fiyat farkı yok (0 €)."
+            return (
+                f"{old['ad']} ({euros(old['fiyat_eur'])}) yerine {new['ad']} ({euros(new['fiyat_eur'])}) kadroya alındı. "
+                f"{impact} Kalan bütçe {euros(self.state['kalan_eur'])}."
+            )
+        return f"{incoming['ad']} ({euros(incoming['fiyat_eur'])}) kadroya eklendi. Kalan bütçe {euros(self.state['kalan_eur'])}."
 
     async def replace(self, position: str, minimum: int, preferred_slot: str | None) -> str:
         minimum = max(minimum, self.state["taban_reyting"])
@@ -254,8 +275,7 @@ class Workspace:
             saved = await self.apply(proposed, candidate["ad"])
         if not saved["başarılı"]:
             return explanation(saved)
-        change = f"{outgoing['ad']} yerine " if outgoing.get("ad") else ""
-        return f"{change}{candidate['ad']} kadroya alındı. Kalan bütçe {euros(self.state['kalan_eur'])}."
+        return self._format_transfer_reply(saved, candidate)
 
     async def chat(self, text: str, slot: str | None) -> str:
         request = normalize(text)
@@ -271,15 +291,13 @@ class Workspace:
             average = self.state["ortalama"]
             rating_text = f" Ortalama reyting {average:.2f}." if average is not None else ""
             return f"Kadroda {count}/11 oyuncu var. Kalan bütçe {euros(self.state['kalan_eur'])}.{rating_text}"
-        budget = re.search(r"butce\S*\s+(\d+(?:[.,]\d+)?)\s*(milyon|bin)?(?:\s*(?:€|euro|avro))?\s+(?:yap|olsun)", request)
+        budget = re.search(
+            r"\bbutce\w*\b.*\b(?:yap\w*|olsun|degistir\w*|artir\w*|arttir\w*|yukselt\w*|dusur\w*|azalt\w*|ekle\w*|cikar\w*|guncelle\w*|ayarla\w*)\b"
+            r"|\b(?:artir\w*|arttir\w*|yukselt\w*|dusur\w*|azalt\w*|degistir\w*|guncelle\w*)\b.*\bbutce\w*\b",
+            request,
+        )
         if budget:
-            amount = float(budget[1].replace(",", "."))
-            multiplier = {"milyon": 1_000_000, "bin": 1_000, None: 1}[budget[2]]
-            if amount > 1_000_000_000 / multiplier:
-                return "Bütçeyi en fazla 1 milyar avro olarak girebilirsin."
-            value = round(amount * multiplier)
-            result = await self.apply({"budget_eur": value}, "Bütçe")
-            return f"Toplam bütçe {euros(value)} olarak kaydedildi." if result["başarılı"] else explanation(result)
+            return "Oturum bütçesi sohbet üzerinden sonradan değiştirilemez."
         details = re.match(r"(.+?)(?:['’]\s*)?(?:\s+bilgilerini\s+goster|\s+kimdir)\??$", text, flags=re.I)
         if details:
             result = await self.call("get_player_details", {"query": details[1]})
@@ -305,8 +323,8 @@ class Workspace:
         if any(word in request for word in ("dizilis", "formasyon", "taktik")):
             return f"Desteklenen dizilişler ({len(FORMATIONS)} adet): {', '.join(FORMATIONS.keys())}."
         if any(word in request for word in ("merhaba", "selam", "nasilsin", "gunaydin", "iyi aksamlar")):
-            return "Merhaba! Kadro kurma, oyuncu önerisi, transfer veya bütçe işlemleri için hazırım. Ne yapmak istersin?"
-        return "Bu oturumda kadro kurma, mevki önerisi, oyuncu bilgisi, transfer ve bütçe istekleri çalışır. Örneğin “En az 70 reytingli sağ bek öner” yazabilirsin."
+            return "Merhaba! Kadro kurma, oyuncu önerisi veya transfer işlemleri için hazırım. Ne yapmak istersin?"
+        return "Bu oturumda kadro kurma, mevki önerisi, oyuncu bilgisi ve transfer istekleri çalışır. Örneğin “En az 70 reytingli sağ bek öner” yazabilirsin."
 
     async def live_chat(self, agent: Agent, text: str, slot: str | None) -> str:
         self.latest_candidates = None

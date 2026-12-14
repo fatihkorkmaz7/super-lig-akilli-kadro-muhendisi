@@ -43,16 +43,19 @@ Bu oturumda web arama aracı yok. Yerel oyuncu kaydına MCP ile erişilir. Gerç
 Oyuncu bulunmuşsa boş aday listesine dayanarak bulunamadı deme. Kadroya uygunsuzsa uygunluk engelini,
 varsa veri kesiti tarihini ve kayıtlı fiyatı açıkla. Sakatlık durumunu güncel tıbbi doğrulama gibi sunma.
 Kadro değişikliğinde önce uygun adayı belirle ve evaluate_squad_challenge ile hamleyi önizle.
+evaluate_squad_challenge yalnızca deneme/önizlemedir, kadroyu kaydetmez; başarısız olduğunda dönen kadro mevcut kayıtlı kadrodur ve denenen oyuncu kadroya eklenmemiştir.
 Bir yuva için bütçe aşılırsa veya aday uygun değilse find_alternatives ile daha uygun seçenek ara.
 Kullanıcı mevkiye göre bütçeye uygun aday önerisi isterse mevcut bütçeyi ve kadroyu bilen find_alternatives aracını kullan.
 Kullanıcı bütçeden bağımsız en yüksek reytingli veya belirli özellikte oyuncu sorarsa search_players aracını kullan.
 Takım veya yaş kriteri sorulduğunda search_players aracının team, min_age ve max_age parametrelerini kullan.
-Kullanıcı açıkça transfer et/transfer edelim/al/alalım/ekle/çıkar/değiştir veya kuralı güncelle derse tekrar onay istemeden,
+Kullanıcı açıkça transfer et/transfer edelim/al/alalım/ekle/çıkar/değiştir veya reyting hedefi kuralını güncelle derse tekrar onay istemeden,
 başarılı önizlemeyi aynı turda aynı argümanlar ve önizlemenin kadro.revizyon değeri ile doğrudan update_game_state üzerinden uygula.
+Dolu bir yuvadaki oyuncunun yerine yeni oyuncu transfer edildiğinde (transfer_özeti varsa), yanıtında mutlaka çıkan oyuncunun adını ve fiyatını, gelen oyuncunun adını ve fiyatını, bütçeye net kâr/zarar tutarını (durum ve tutar_eur) ve kalan bütçeyi belirt.
 Sadece öneri, bilgi, karşılaştırma veya önizleme istenirse hiçbir değişiklik kaydetme.
 “Alabilir miyiz?”, “alamaz mıyım?” ve “uygun mu?” soruları önizlemedir. Kadro kaydı yetkisi vermez.
-Kullanıcı açıkça istemedikçe bütçeyi veya challenge kurallarını (budget_eur, min_rating, target_average) asla değiştirme.
-Oyuncu transferi ile bütçe veya kural değişikliğini aynı hamlede birleştirme. Kısıt mevcut bütçeyle karşılanamıyorsa bunu açıkça bildir.
+Oturum bütçesi sabittir ve sohbet üzerinden sonradan ASLA değiştirilemez. Kullanıcı bütçeyi artırmanı, azaltmanı veya değiştirmeni isterse bunu reddet ve bütçenin sohbetten değiştirilemeyeceğini açıkça söyle.
+Kullanıcı açıkça istemedikçe challenge reyting kurallarını (min_rating, target_average) asla değiştirme.
+Oyuncu transferi ile kural değişikliğini aynı hamlede birleştirme. Kısıt mevcut bütçeyle karşılanamıyorsa bunu açıkça bildir.
 Kullanıcının bu hamle için belirttiği reyting alt sınırını min_candidate_rating ile uygula.
 Yeni bütçe limiti bedelin tamamı içindir. Oyuncuya ait azami fiyatı aday arama/alternatif filtresi olarak kullan.
 Hamlede kullanıcı bir oyuncu için azami fiyat verdiyse bunu max_candidate_price_eur ile de doğrula.
@@ -87,6 +90,38 @@ FOLLOWUP_REQUEST = re.compile(r"\b(?:oner\w*|listele\w*|goster\w*|getir\w*|bakal
 SQUAD_QUESTION = re.compile(
     r"\b(?:kalan butce\w*|butcem ne kadar|kadro\w* (?:durum\w*|ortalama\w*|goster)|bos yuva\w* kac)\b"
 )
+BUDGET_CHANGE_REQUEST = re.compile(
+    r"\bbutce\w*\b.*\b(?:yap\w*|olsun|degistir\w*|artir\w*|arttir\w*|yukselt\w*|dusur\w*|azalt\w*|ekle\w*|cikar\w*|guncelle\w*|ayarla\w*)\b"
+    r"|\b(?:artir\w*|arttir\w*|yukselt\w*|dusur\w*|azalt\w*|degistir\w*|guncelle\w*)\b.*\bbutce\w*\b"
+)
+PLAYER_TRANSFER_INTENT = re.compile(r"\b(?:transfer\w*|alalim|al|sat|oyuncu\w*|futbolcu\w*)\b")
+
+
+def _extract_change(arguments: dict) -> dict | None:
+    change = arguments.get("change")
+    if isinstance(change, str):
+        try:
+            change = json.loads(change)
+        except (TypeError, ValueError):
+            return None
+    return change if isinstance(change, dict) else None
+
+
+def _strip_budget_from_tools(tools: list[dict]) -> list[dict]:
+    cleaned = json.loads(json.dumps(tools))
+    for tool in cleaned:
+        params = tool.get("function", {}).get("parameters")
+        if not isinstance(params, dict):
+            continue
+        for defs_key in ("$defs", "definitions"):
+            defs = params.get(defs_key)
+            if isinstance(defs, dict):
+                for schema in defs.values():
+                    if isinstance(schema, dict) and isinstance(schema.get("properties"), dict):
+                        schema["properties"].pop("budget_eur", None)
+        if isinstance(params.get("properties"), dict):
+            params["properties"].pop("budget_eur", None)
+    return cleaned
 
 
 def _has_nonempty_change(raw_arguments: str) -> bool:
@@ -96,12 +131,7 @@ def _has_nonempty_change(raw_arguments: str) -> bool:
         return False
     if not isinstance(arguments, dict):
         return False
-    change = arguments.get("change")
-    if isinstance(change, str):
-        try:
-            change = json.loads(change)
-        except (TypeError, ValueError):
-            return False
+    change = _extract_change(arguments)
     return isinstance(change, dict) and any(value is not None for value in change.values())
 
 
@@ -121,6 +151,8 @@ def evidence_tools(request: str, *, has_context: bool = False) -> tuple[str, ...
         return ("search_players", "find_alternatives")
     if SQUAD_QUESTION.search(request):
         return ("evaluate_squad_challenge",)
+    if BUDGET_CHANGE_REQUEST.search(request) and not positions and not PLAYER_TRANSFER_INTENT.search(request):
+        return ()
     if ACTION_REQUEST.search(request) and not RULE_ONLY_QUESTION.search(request):
         return ("get_player_details", "evaluate_squad_challenge", "update_game_state")
     if has_context and FOLLOWUP_REQUEST.search(request) and not RULE_ONLY_QUESTION.search(request):
@@ -236,13 +268,14 @@ class Agent:
                  on_decision: Callable[[str], Awaitable[None]] | None = None):
         self.session = session
         self.model = model
-        self.tools = tools
-        self.names = {tool["function"]["name"] for tool in tools}
+        self.tools = _strip_budget_from_tools(tools)
+        self.names = {tool["function"]["name"] for tool in self.tools}
         self.trace = trace
         self.tool_runner = tool_runner
         self.on_decision = on_decision
         self.previous_request = ""
         self.player_references: list[dict] = []
+        self.recent_transfers: list[dict] = []
         self.state: dict | None = None
 
     async def _call_tool(self, name: str, raw_arguments: str) -> dict:
@@ -254,6 +287,16 @@ class Agent:
                 raise ValueError("Araç argümanları bir JSON nesnesi olmalı.")
         except (TypeError, ValueError) as error:
             return {"başarılı": False, "hata": {"kod": "GEÇERSİZ_ARGÜMAN", "açıklama": str(error)}}
+        if name in {"evaluate_squad_challenge", "update_game_state"}:
+            change = _extract_change(arguments)
+            if change and change.get("budget_eur") is not None:
+                return {
+                    "başarılı": False,
+                    "engeller": [{
+                        "kod": "BÜTÇE_DEĞİŞTİRİLEMEZ",
+                        "açıklama": "Oturum bütçesi sohbet üzerinden sonradan değiştirilemez.",
+                    }],
+                }
         if self.trace:
             print(f"→ {name} {json.dumps(arguments, ensure_ascii=False)}")
         result = await self.tool_runner(name, arguments) if self.tool_runner else await call_mcp_tool(self.session, name, arguments)
@@ -269,6 +312,9 @@ class Agent:
         )):
             state = result["kadro"]
             self.state = {key: value for key, value in state.items() if key != "yuvalar"}
+        if name == "update_game_state" and result.get("başarılı") and result.get("transfer_özeti"):
+            self.recent_transfers.append(result["transfer_özeti"])
+            self.recent_transfers = self.recent_transfers[-5:]
         return result
 
     async def ask(self, request: str, *, selected_slot: str | None = None, tool_limit: int = 10) -> str:
@@ -285,6 +331,8 @@ class Agent:
         if previous_request:
             references = {"istek": previous_request, "oyuncu_referansları": self.player_references}
             context += "\nÖnceki turdan gönderme bağlamı: " + json.dumps(references, ensure_ascii=False)
+        if self.recent_transfers:
+            context += "\nBu oturumdaki son oyuncu değişimleri (çıkan/gelen): " + json.dumps(self.recent_transfers, ensure_ascii=False)
         normalized = normalize(request)
         evidence = evidence_tools(normalized, has_context=bool(previous_request))
         positions = requested_positions(normalized)
@@ -438,7 +486,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="MCP tabanlı Süper Lig Fantezi Challenge terminal uygulaması")
     parser.add_argument("--demo", action="store_true", help="Model hesabı gerektirmeyen kontrollü MCP demosu.")
     parser.add_argument("--istek", help="Tek kullanıcı isteği çalıştır.")
-    parser.add_argument("--bos-kadro", action="store_true", help="Boş 4-2-3-1 kadroyla başla.")
+    parser.add_argument("--bos-kadro", action="store_true", help="Boş kadroyla başla.")
     parser.add_argument("--butce", type=int, help="Toplam bütçe, tam avro.")
     parser.add_argument("--model", default=os.getenv("OPENAI_MODEL"))
     args = parser.parse_args()
