@@ -328,7 +328,8 @@ class Workspace:
 
     async def live_chat(self, agent: Agent, text: str, slot: str | None) -> str:
         self.latest_candidates = None
-        agent.state = {key: value for key, value in self.state.items() if key != "yuvalar"}
+        agent.state = {key: value for key, value in self.state.items()
+                       if key not in {"yuvalar", "değişim_için_üst_fiyat_eur"}}
         request = normalize(text)
         full_squad = "kadro" in request and any(word in request for word in ("tamamla", "kur", "olustur"))
         try:

@@ -311,7 +311,8 @@ class Agent:
             name == "evaluate_squad_challenge" and not arguments.get("change")
         )):
             state = result["kadro"]
-            self.state = {key: value for key, value in state.items() if key != "yuvalar"}
+            self.state = {key: value for key, value in state.items()
+                          if key not in {"yuvalar", "değişim_için_üst_fiyat_eur"}}
         if name == "update_game_state" and result.get("başarılı") and result.get("transfer_özeti"):
             self.recent_transfers.append(result["transfer_özeti"])
             self.recent_transfers = self.recent_transfers[-5:]
